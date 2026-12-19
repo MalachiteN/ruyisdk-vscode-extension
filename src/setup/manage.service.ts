@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { execFile } from 'node:child_process'
 import { access, constants, realpath } from 'node:fs/promises'
-import { promisify } from 'node:util'
 import * as path from 'path'
 import * as vscode from 'vscode'
 
@@ -11,9 +9,7 @@ import { configuration } from '../common/configuration'
 import { CONFIG_KEYS } from '../common/constants'
 import { fullKey } from '../common/helpers'
 import { logger } from '../common/logger'
-import { resolveActiveRuyi } from '../ruyi'
-
-const execFileAsync = promisify(execFile)
+import ruyi, { queryRuyiVersion, resolveActiveRuyi } from '../ruyi'
 
 /**
  * GitHub Release information
@@ -104,21 +100,6 @@ function determineVersionTags(version: string, releases: GitHubRelease[]): strin
   return isOutdated ? ['$(warning) ' + vscode.l10n.t('Outdated')] : []
 }
 
-/**
- * Get version string from a Ruyi executable
- */
-async function getRuyiVersion(ruyiPath: string): Promise<string | undefined> {
-  try {
-    const result = await execFileAsync(ruyiPath, ['--version'])
-    const versionLine = result.stdout.split(/\r?\n/, 1)[0]?.trim()
-    return versionLine?.replace(/^Ruyi\s+/i, '') || undefined
-  }
-  catch (error) {
-    logger.warn(`Failed to get version for ${ruyiPath}`, error)
-    return undefined
-  }
-}
-
 async function findRuyiExecutable(directory: string): Promise<string | null> {
   const candidate = path.join(directory, 'ruyi')
 
@@ -167,7 +148,7 @@ export async function listAllInstallations(options: ListInstallationsOptions = {
     githubReleasesPromise,
     Promise.all(
       candidates.map(async (candidate) => {
-        const version = await getRuyiVersion(candidate)
+        const version = await queryRuyiVersion(candidate)
         return {
           path: candidate,
           version,
@@ -208,11 +189,9 @@ export async function detectRuyiInstallation(): Promise<RuyiInstallation | null>
     return null
   }
 
-  const version = await getRuyiVersion(ruyiPath)
-
   return {
     path: ruyiPath,
-    version,
+    version: (await ruyi.version()) ?? undefined,
   }
 }
 
@@ -308,15 +287,12 @@ export class ManageService implements vscode.Disposable {
       return
     }
 
-    const version = await getRuyiVersion(currentPath)
+    const version = await ruyi.version()
     if (version) {
-      // Extract full version string including prerelease suffix
-      const match = version.match(/(\d+\.\d+\.\d+[^\s]*)/)
-      const versionLabel = match ? match[1] : version.replace(/^Ruyi\s+/i, '')
       const pathInfo = configuredPath
         ? vscode.l10n.t('Path: {0}', path.dirname(currentPath))
         : vscode.l10n.t('Auto-detected: {0}', path.dirname(currentPath))
-      this.statusBarItem.text = `$(tools) Ruyi ${versionLabel}`
+      this.statusBarItem.text = `$(tools) Ruyi ${version}`
       this.statusBarItem.tooltip = `Ruyi ${version}\n${pathInfo}`
     }
     else {

@@ -12,8 +12,12 @@ import { access, constants } from 'fs/promises'
 import * as path from 'path'
 import * as vscode from 'vscode'
 
+import * as semver from 'semver'
+
 import { configuration } from '../common/configuration'
 import { logger } from '../common/logger'
+
+export const RUYI_REQUESTS_PROGRESS_MIN_VERSION = '0.55.0'
 
 // ============================================================================
 // Types
@@ -319,6 +323,24 @@ function executeCommand(
   })
 }
 
+/** Query and normalize the version of a specific Ruyi executable. */
+export async function queryRuyiVersion(executablePath: string): Promise<string | undefined> {
+  try {
+    const result = await executeCommand(executablePath, ['--version'])
+    if (result.code !== 0) {
+      logger.warn(`Failed to get version for ${executablePath}`, result.stderr || result.stdout)
+      return undefined
+    }
+
+    const versionLine = result.stdout.split(/\r?\n/, 1)[0]?.trim()
+    return versionLine?.replace(/^Ruyi\s+/i, '') || undefined
+  }
+  catch (error) {
+    logger.warn(`Failed to get version for ${executablePath}`, error)
+    return undefined
+  }
+}
+
 /**
  * Execute Ruyi CLI command with automatic path resolution and result normalization
  */
@@ -340,6 +362,15 @@ export async function runRuyi(
     stdout: result.stdout.trim(),
     stderr: result.stderr.trim(),
   }
+}
+
+let activeRuyiVersionPromise: Promise<string | null> | undefined
+
+async function detectActiveRuyiVersion(): Promise<string | null> {
+  const ruyiPath = await resolveActiveRuyi()
+  if (!ruyiPath) return null
+
+  return await queryRuyiVersion(ruyiPath) ?? null
 }
 
 // ============================================================================
@@ -409,13 +440,26 @@ export class Ruyi {
   // ============================================================================
 
   /**
-   * Get Ruyi version
-   * @returns Version string or null if failed
+   * Get the active Ruyi version, sharing successful detection across callers
+   * @returns Normalized version string or null if unavailable
    */
   async version(): Promise<string | null> {
-    const result = await this.run(['--version'])
-    if (result.code !== 0) return null
-    return result.stdout.split('\n', 1)[0]?.trim() || null
+    activeRuyiVersionPromise ??= detectActiveRuyiVersion().then((version) => {
+      if (!version) {
+        activeRuyiVersionPromise = undefined
+      }
+      return version
+    })
+
+    return activeRuyiVersionPromise
+  }
+
+  private async withRequestsProgress(): Promise<Ruyi> {
+    const version = semver.coerce(await this.version())
+
+    return semver.gte(version ?? '0.0.0', RUYI_REQUESTS_PROGRESS_MIN_VERSION)
+      ? this.env({ ...(this.options.env ?? process.env), RUYI_OVERRIDE_FETCHER: 'requests' })
+      : this
   }
 
   // ============================================================================
@@ -480,7 +524,9 @@ export class Ruyi {
     const pkgArray = Array.isArray(packages) ? packages : [packages]
     args.push(...pkgArray)
 
-    return this.run(args)
+    const invoker = await this.withRequestsProgress()
+
+    return invoker.run(args)
   }
 
   // ============================================================================
@@ -853,10 +899,5 @@ export default new Ruyi({
   env: {
     ...process.env,
     RUYI_EXPERIMENTAL: '1',
-
-    // This environment variable changes the fetcher to `requests` on newer versions, and is silently ignored
-    // on older releases. We will detect the actual version when we really need to use the output, and use different
-    // behaviors for progress tracking.
-    RUYI_OVERRIDE_FETCHER: 'requests',
   },
 })
